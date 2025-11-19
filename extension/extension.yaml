@@ -1,0 +1,134 @@
+name: custom:my.oracle.ext.orders
+version: 0.0.13
+minDynatraceVersion: "1.325.0"
+author:
+  name: Domu Harahap
+
+sqlOracle:
+  - group: Orders Status Query
+    ingest: metrics
+    query: >
+      SELECT
+        cop.ORDER_STATUS,
+        COUNT(cop.ORDER_NUMBER) AS ORDER_COUNT
+      FROM
+        DYNATRACE.CUST_ORDER_PENDING cop
+      GROUP BY
+        cop.ORDER_STATUS
+    metrics:
+      - key: custom.oracle.order_status
+        value: col:order_status
+      - key: custom.oracle.orders
+        value: col:order_count
+    dimensions:
+      - key: order_status
+        value: col:order_status
+    interval:
+      minutes: 5
+  - group: Latest Orders Count
+    ingest: metrics
+    query: >
+      SELECT
+          CUST_ORDER_ID,
+          ORDER_STATE,
+          CONTACT_CHANNEL_ID,
+          PARTY_CODE,
+          CREATED_DATE,
+          STATE_DATE
+      FROM
+          CUST_ORDER
+      ORDER BY
+          CREATED_DATE DESC
+    metrics:
+      - key: custom.oracle.simple.order_id
+        value: col:cust_order_id
+      - key: custom.oracle.simple.order_state_code
+        value: col:order_state
+      - key: custom.oracle.simple.contact_channel
+        value: col:contact_channel_id
+      - key: custom.oracle.simple.party_code
+        value: col:party_code
+      - key: custom.oracle.simple.created_date
+        value: col:created_date
+      - key: custom.oracle.simple.state_date
+        value: col:state_date
+    dimensions:
+      - key: order_state
+        value: col:order_state
+    interval:
+      minutes: 5
+  - group: Order Status Logs # (New - Including Counts)
+    featureSet: "Order Logs"
+    ingest: log
+    query: >
+      SELECT
+          SYSTIMESTAMP AS LOG_TIMESTAMP,
+          'INFO' AS LOG_LEVEL,
+          LISTAGG(cop_status_counts.STATUS_WITH_COUNT, ' | ') WITHIN GROUP (ORDER BY cop_status_counts.ORDER_STATUS) AS ORDER_STATUS_LIST
+      FROM
+          (
+              SELECT
+                  ORDER_STATUS,
+                  ORDER_STATUS || '=' || COUNT(ORDER_NUMBER) AS STATUS_WITH_COUNT
+              FROM
+                  CUST_ORDER_PENDING
+              GROUP BY
+                  ORDER_STATUS
+          ) cop_status_counts
+    attributes:
+      - key: content
+        value: col:ORDER_STATUS_LIST
+      - key: event.group
+        value: const:ORDER_STATUS_LIST
+      - key: TIMESTAMP
+        value: col:LOG_TIMESTAMP
+    interval:
+      minutes: 5
+  - group: Latest Update Orders as Logs
+    featureSet: "CUST_ORDER Logs"
+    ingest: log
+    query: >
+      SELECT
+          SYSTIMESTAMP AS LOG_TIMESTAMP,
+          'INFO' AS LOG_LEVEL,
+          'Total Orders Logged: ' || COUNT(CUST_ORDER_ID) AS ORDER_COUNT_ATTRIB,
+          LISTAGG(co_details.ORDER_RECORD, ' | ') 
+              WITHIN GROUP (ORDER BY co_details.CREATED_DATE DESC) AS ORDER_DETAILS_LIST
+      FROM
+      (
+          SELECT
+              CUST_ORDER_ID,
+              ORDER_STATE,
+              CONTACT_CHANNEL_ID,
+              PARTY_CODE,
+              CREATED_DATE,
+              STATE_DATE,
+              'ID:' || CUST_ORDER_ID ||
+              ' State:' || ORDER_STATE ||
+              ' Channel:' || CONTACT_CHANNEL_ID ||
+              ' Party:' || PARTY_CODE ||
+              ' Created:' || TO_CHAR(CREATED_DATE, 'MM/DD HH24:MI') ||
+              ' StateDate:' || TO_CHAR(STATE_DATE, 'MM/DD HH24:MI')
+              AS ORDER_RECORD
+          FROM
+              CUST_ORDER
+          WHERE
+              last_updated > (
+                  SELECT last_query_time 
+                  FROM CUST_ORDER_QUERY_MARKER
+                  WHERE id = 1
+              )
+          ORDER BY
+              CREATED_DATE DESC
+      ) co_details;
+    attributes:
+      - key: content
+        value: col:ORDER_DETAILS_LIST
+      - key: event.group
+        value: const:CUST_ORDER_DETAILS
+      - key: total_orders
+        value: col:ORDER_COUNT_ATTRIB
+      - key: TIMESTAMP
+        value: col:LOG_TIMESTAMP
+    interval:
+      minutes: 5
